@@ -57,6 +57,18 @@ Notes:
 - `proxy_video_start_end_frame` needs your own start/end frame images.
 - Source media for the other input-driven templates is in `workflows/inputs/`.
 
+### Nuke host API mock — `libraries/griptape-nodes-library-qa/tools/nuke_host_mock/`
+
+A stand-in engine with a browser control panel, for pushing the Nuke client into states that are hard to reach with
+a real engine: failed, refused, and hung runs, forced takeovers, dropped or slow replies, and junk on the wire.
+Standard-library Python, so there is nothing to install:
+
+```bash
+uv run --no-project python libraries/griptape-nodes-library-qa/tools/nuke_host_mock/mock_host_engine.py --open --cloud --port 18135
+```
+
+It needs a Griptape Cloud API key (`GT_CLOUD_API_KEY`). See its `README.md` for the key, Real engine mode, and tests.
+
 ## Known issues
 
 - **Hard-coded input paths.** Some workflows still point at `/Users/kieranwest/...`. Re-point

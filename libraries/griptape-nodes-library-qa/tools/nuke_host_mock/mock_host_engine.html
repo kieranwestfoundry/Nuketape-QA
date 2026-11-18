@@ -1,0 +1,932 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nuke host API mock</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans+Condensed:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root {
+  color-scheme: dark;
+  --bg: #2d2d2d;
+  --panel: #383838;
+  --panel-2: #333333;
+  --field: #232323;
+  --line: #4a4a4a;
+  --line-soft: #404040;
+  --text: #dcdcdc;
+  --dim: #9c9c9c;
+  --accent: #f2a43a;
+  --accent-ink: #1e1a14;
+  --request: #6f86c8;
+  --success: #74a96b;
+  --failure: #cc5a52;
+  --event: #b183c7;
+  --control: #8d8d8d;
+  --raw: #c9a05a;
+  --relay: #5fa8a3;
+  --warn: #e3b341;
+  --sans: "IBM Plex Sans Condensed", "Arial Narrow", system-ui, sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { margin: 0; height: 100%; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font: 14px/1.4 var(--sans);
+  display: grid;
+  grid-template-rows: auto 1fr;
+  min-height: 100vh;
+}
+button, input, select, textarea { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+/* Header: reads like Nuke's toolbar, with the URL the client must point at given most weight */
+header {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px;
+  padding: 10px 16px; background: var(--panel); border-bottom: 1px solid #222;
+}
+.url { display: flex; align-items: baseline; gap: 10px; }
+.url h1 { margin: 0; font-size: 20px; font-weight: 600; letter-spacing: .01em; }
+.url code { font: 500 15px var(--mono); color: var(--accent); }
+.url button { padding: 2px 8px; }
+.status { display: flex; flex-wrap: wrap; gap: 6px 14px; color: var(--dim); font-size: 13px; }
+.status b { color: var(--text); font-weight: 500; }
+.dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--control); margin-right: 5px; vertical-align: 1px; }
+.dot.on { background: var(--success); }
+.dot.run { background: var(--accent); animation: pulse 1s ease-in-out infinite; }
+.dot.off { background: var(--failure); }
+@keyframes pulse { 50% { opacity: .35; } }
+@media (prefers-reduced-motion: reduce) { .dot.run { animation: none; } }
+#conn-state { margin-left: auto; font-size: 13px; color: var(--dim); }
+
+main {
+  display: grid; grid-template-columns: minmax(350px, 400px) minmax(360px, 1fr) minmax(380px, 1.15fr);
+  min-height: 0;
+}
+@media (max-width: 1180px) {
+  body { display: block; }
+  main { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  section.pane { overflow: visible; }
+  #log-pane { grid-column: 1 / -1; height: 80vh; border-top: 1px solid #262626; }
+}
+@media (max-width: 760px) { main { grid-template-columns: minmax(0, 1fr); } section.pane { border-right: 0; } }
+section.pane { min-height: 0; overflow: auto; border-right: 1px solid #262626; }
+section.pane:last-child { border-right: 0; }
+
+h2 {
+  margin: 0; padding: 9px 14px; font-size: 13px; font-weight: 600; color: var(--dim);
+  background: var(--panel-2); border-bottom: 1px solid var(--line-soft); position: sticky; top: 0; z-index: 1;
+}
+.block { padding: 10px 14px 14px; border-bottom: 1px solid var(--line-soft); }
+.hint { color: var(--dim); font-size: 13px; margin: 4px 0 8px; max-width: 70ch; }
+.empty { color: var(--dim); font-size: 13px; padding: 4px 0; }
+
+button {
+  background: #4a4a4a; border: 1px solid #5a5a5a; border-radius: 3px; padding: 4px 10px; cursor: pointer;
+}
+button:hover { background: #555; }
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
+button.primary:hover { filter: brightness(1.08); }
+button.danger { border-color: #7a3a36; }
+button:disabled { opacity: .45; cursor: not-allowed; filter: none; }
+button.small { padding: 1px 7px; font-size: 12px; }
+input[type=text], input[type=number], select, textarea {
+  background: var(--field); border: 1px solid #1b1b1b; border-radius: 2px; padding: 3px 6px;
+}
+input[type=number] { width: 72px; }
+textarea { width: 100%; font: 12.5px/1.45 var(--mono); resize: vertical; min-height: 160px; tab-size: 2; }
+textarea.bad { border-color: var(--failure); }
+label { color: var(--dim); font-size: 13px; }
+.row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 6px 0; }
+.grow { flex: 1 1 auto; min-width: 0; }
+
+/* Hosts */
+.host { padding: 8px 0; border-top: 1px solid var(--line-soft); }
+.host:first-child { border-top: 0; }
+.host .name { font-weight: 600; }
+.host .meta { color: var(--dim); font-size: 12.5px; }
+.sub { font: 12px var(--mono); color: var(--dim); word-break: break-all; }
+.sub.event { color: var(--event); }
+.warn { color: var(--warn); font-size: 13px; }
+
+/* Settings grid, like a node's property panel: label left, knob right */
+.knobs { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 10px; align-items: center; }
+.knobs select, .knobs input[type=text] { width: 100%; min-width: 0; }
+.knobs label { text-align: right; }
+.muted { opacity: .45; }
+.backend { display: grid; grid-template-columns: 1fr 1fr; gap: 0; margin-bottom: 10px; border: 1px solid #1b1b1b; border-radius: 3px; overflow: hidden; }
+.backend label { display: block; text-align: center; padding: 6px 4px; cursor: pointer; color: var(--dim); background: var(--field); font-weight: 600; }
+.backend input { position: absolute; opacity: 0; pointer-events: none; }
+.backend label:has(input:checked) { background: var(--accent); color: var(--accent-ink); }
+.backend label:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: -2px; }
+.backend label:has(input:disabled) { cursor: not-allowed; }
+.relay-line { margin: 4px 0; font-size: 13px; }
+.relay-line.warn { color: var(--warn); }
+.filters { display: grid; grid-template-columns: 1fr; gap: 2px; margin-top: 4px; }
+.filters label { color: var(--text); }
+.listing { display: flex; gap: 8px; align-items: center; color: var(--text); font-size: 14px; margin: 2px 0 0; cursor: pointer; }
+.listing:has(input:disabled) { color: var(--dim); cursor: not-allowed; }
+.host .via { display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 8px; background: var(--relay); color: #151515; font-size: 11.5px; font-weight: 600; }
+
+/* Reply rules */
+table.rules { width: 100%; border-collapse: collapse; table-layout: fixed; }
+.rules col.c-verb { width: 39%; }
+.rules col.c-mode { width: 27%; }
+.rules col.c-delay { width: 16%; }
+.rules col.c-edit { width: 18%; }
+.rules input[type=number] { appearance: textfield; -moz-appearance: textfield; padding: 3px 4px; }
+.rules input[type=number]::-webkit-inner-spin-button, .rules input[type=number]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+.rules td button { width: 100%; padding-left: 0; padding-right: 0; }
+.rules input[type=number] { width: 100%; }
+.rules td.verb { overflow: hidden; text-overflow: ellipsis; }
+.rules th { text-align: left; font-weight: 500; padding: 0 4px 4px; }
+.rules td { padding: 3px 4px; border-top: 1px solid var(--line-soft); vertical-align: middle; }
+.rules td.verb { font-weight: 500; white-space: nowrap; }
+.rules select { width: 100%; }
+.rules tr.changed td.verb { color: var(--accent); }
+.mode-hold, .mode-drop { color: var(--warn); }
+
+/* Tabs */
+.tabs { display: flex; gap: 0; background: var(--panel-2); border-bottom: 1px solid var(--line-soft); position: sticky; top: 0; z-index: 1; overflow-x: auto; scrollbar-width: thin; }
+.tabs button { flex: 0 0 auto; white-space: nowrap; }
+.tabs button {
+  background: none; border: 0; border-right: 1px solid var(--line-soft); border-radius: 0; padding: 9px 14px;
+  color: var(--dim); font-weight: 600; font-size: 13px;
+}
+.tabs button[aria-selected=true] { color: var(--text); background: var(--bg); box-shadow: inset 0 2px 0 var(--accent); }
+.tabs .count { display: inline-block; min-width: 18px; padding: 0 5px; margin-left: 4px; border-radius: 9px; background: var(--warn); color: var(--accent-ink); font-size: 12px; }
+.tabpanel[hidden] { display: none; }
+
+.presets { display: flex; flex-wrap: wrap; gap: 5px; margin: 6px 0 10px; }
+.presets button { font-size: 12.5px; padding: 2px 8px; background: var(--panel); }
+.presets button.edge { border-style: dashed; border-color: var(--warn); }
+.presets button[aria-pressed=true] { border-color: var(--accent); color: var(--accent); }
+
+.scenario { display: grid; grid-template-columns: 64px 1fr; gap: 2px 12px; padding: 9px 0; border-top: 1px solid var(--line-soft); }
+.scenario .title, .scenario .desc { grid-column: 2; }
+.scenario:first-of-type { border-top: 0; }
+.scenario .title { font-weight: 600; }
+.scenario .desc { color: var(--dim); font-size: 13px; max-width: 64ch; }
+.scenario button { grid-column: 1; grid-row: 1 / span 2; align-self: center; width: 64px; }
+
+.freeze-status { border: 1px solid var(--line); border-radius: 3px; padding: 8px 10px; margin: 0 0 10px; background: var(--field); }
+.freeze-status b { font-size: 15px; }
+.freeze-status.armed { border-color: var(--warn); }
+.freeze-status.active { border-color: var(--failure); background: #3a2826; }
+.freeze-status .counts { color: var(--dim); font-size: 13px; margin-top: 2px; }
+.tabs .count.stop { background: var(--failure); color: #fff; }
+.held { border: 1px solid var(--warn); border-radius: 3px; padding: 10px; margin: 0 0 12px; background: #3a3426; }
+.held .head { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+.held .head b { font-size: 15px; }
+details > summary { cursor: pointer; color: var(--dim); font-size: 13px; }
+pre { margin: 6px 0 0; font: 12px/1.45 var(--mono); white-space: pre-wrap; word-break: break-word; color: #cfcfcf; }
+
+/* Frame log: each row carries a node-tile chip coloured by frame kind, the way Nuke colours node classes */
+#log-pane { display: flex; flex-direction: column; }
+.logbar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 8px 12px; border-bottom: 1px solid var(--line-soft); background: var(--panel-2); position: sticky; top: 0; z-index: 1; }
+.logbar input[type=text] { flex: 1 1 140px; }
+.kinds { display: flex; gap: 4px; flex-wrap: wrap; }
+.kinds label { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+#log { flex: 1; overflow: auto; }
+.entry { border-bottom: 1px solid #353535; }
+.entry > .line {
+  display: grid; grid-template-columns: 64px 18px 74px 1fr auto; gap: 8px; align-items: center;
+  padding: 4px 12px; cursor: pointer; font-size: 13px;
+}
+.entry > .line:hover { background: #333; }
+.entry .ts { font: 11.5px var(--mono); color: var(--dim); }
+.entry .dir { color: var(--dim); text-align: center; }
+.tile {
+  font-size: 11.5px; font-weight: 600; text-align: center; color: #151515; padding: 1px 0;
+  border-radius: 6px; border: 1px solid rgba(0,0,0,.45); box-shadow: inset 0 1px 0 rgba(255,255,255,.25);
+}
+.k-request .tile { background: var(--request); }
+.k-success .tile { background: var(--success); }
+.k-failure .tile { background: var(--failure); }
+.k-event .tile { background: var(--event); }
+.k-control .tile { background: var(--control); }
+.k-raw .tile { background: var(--raw); }
+.k-relay .tile { background: var(--relay); }
+.k-note .tile { background: none; border: 1px dashed var(--line); color: var(--dim); box-shadow: none; }
+.entry .label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.entry .label .gist { color: var(--dim); margin-left: 8px; }
+.entry .where { color: var(--dim); font-size: 12px; white-space: nowrap; }
+.entry .note { padding: 0 12px 5px 176px; font-size: 12.5px; color: var(--dim); }
+.entry .note.warn { color: var(--warn); }
+.entry.dir-note .label { color: var(--dim); }
+.entry pre { padding: 0 12px 10px 176px; margin: 0; }
+.entry .tools { padding: 0 12px 8px 176px; }
+@media (max-width: 760px) {
+  .entry > .line { grid-template-columns: 54px 14px 64px 1fr; }
+  .entry .where { display: none; }
+  .entry .note, .entry pre, .entry .tools { padding-left: 12px; }
+}
+
+dialog { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 4px; width: min(860px, calc(100vw - 32px)); padding: 0; }
+dialog::backdrop { background: rgba(0,0,0,.55); }
+dialog .dhead { padding: 12px 16px; border-bottom: 1px solid var(--line-soft); display: flex; align-items: baseline; gap: 10px; }
+dialog .dhead h3 { margin: 0; font-size: 17px; }
+dialog .dbody { padding: 10px 16px; display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+@media (max-width: 760px) { dialog .dbody { grid-template-columns: 1fr; } }
+dialog .dfoot { padding: 10px 16px 14px; display: flex; gap: 8px; justify-content: flex-end; }
+.side-title { font-weight: 600; margin: 4px 0; }
+.side-title.ok { color: var(--success); }
+.side-title.bad { color: var(--failure); }
+</style>
+</head>
+<body>
+<header>
+  <div class="url">
+    <h1>Nuke host API mock</h1>
+    <code id="engine-url">ws://127.0.0.1:18125/</code>
+    <button id="copy-url" class="small" type="button">Copy</button>
+  </div>
+  <div class="status" id="status"></div>
+  <span id="conn-state">Connecting to the mock…</span>
+</header>
+
+<main>
+  <!-- Left: who is connected, how the mock behaves, how each verb is answered -->
+  <section class="pane" aria-label="Hosts and replies">
+    <h2>Backend</h2>
+    <div class="block">
+      <div class="backend" role="radiogroup" aria-label="Who answers the host">
+        <label><input type="radio" name="backend" value="sim" id="be-sim"> Simulation</label>
+        <label><input type="radio" name="backend" value="relay" id="be-relay"> Real engine</label>
+      </div>
+      <label class="listing"><input type="checkbox" id="cloud-list"> List the mock as an engine on Griptape Cloud</label>
+      <p class="hint" id="cloud-hint">For a Nuke client that finds engines through Griptape Cloud. The mock then shows up in its engine list, and in the Griptape Nodes editor's, as "Nuke host API mock" plus this machine's name.</p>
+      <div id="relay-info"></div>
+    </div>
+
+    <h2>Connected hosts</h2>
+    <div class="block" id="hosts"><div class="empty">No host connected. Point the Nuke client at the URL above.</div></div>
+
+    <h2>Simulation</h2>
+    <div class="block" id="sim-block">
+      <p class="hint" id="sim-relay-note" hidden>Not in use while relaying. The real engine answers instead.</p>
+      <div class="knobs">
+        <label for="sim-run-plan">Execute</label>
+        <select id="sim-run-plan">
+          <option value="succeed">Succeeds</option>
+          <option value="fail">Fails on its fail node</option>
+          <option value="hang">Hangs until cancelled</option>
+        </select>
+        <label for="sim-step">Per node</label>
+        <span><input id="sim-step" type="number" min="0" step="100"> ms</span>
+        <label for="sim-load-plan">Load</label>
+        <select id="sim-load-plan">
+          <option value="ok">Loads</option>
+          <option value="fail_cleared">Fails, graph cleared</option>
+        </select>
+        <label for="sim-loaded">Loaded now</label>
+        <select id="sim-loaded"></select>
+        <label for="sim-project">Project</label>
+        <select id="sim-project"></select>
+        <label for="sim-versions">Protocol window</label>
+        <input id="sim-versions" type="text" placeholder="1">
+        <label for="sim-bridge">Event bridge</label>
+        <span><input id="sim-bridge" type="checkbox"> <label for="sim-bridge">installed</label></span>
+        <label for="sim-verbs">Library verbs</label>
+        <span><input id="sim-verbs" type="checkbox"> <label for="sim-verbs">registered</label></span>
+      </div>
+      <p class="hint">The bridge installs on NukeConnectRequest and drops on a project switch, like the real library. Clearing "registered" answers every verb the way an engine does after a reload removes this library.</p>
+      <div class="row"><button id="release-claim" type="button">Release host claim</button><button id="reset" class="danger" type="button">Reset everything</button></div>
+    </div>
+
+    <h2>Replies</h2>
+    <div class="block">
+      <p class="hint" id="rules-hint">Simulate answers from fixtures with the library's own checks and wording. Success and Failure send the body set under Bodies. Hold waits for you to reply from Held replies. Drop never answers, so the host times out.</p>
+      <table class="rules">
+        <colgroup><col class="c-verb"><col class="c-mode"><col class="c-delay"><col class="c-edit"></colgroup>
+        <thead><tr><th scope="col" class="hint">Verb</th><th scope="col" class="hint">Answer with</th><th scope="col" class="hint">Delay</th><th></th></tr></thead>
+        <tbody id="rules"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- Middle: things to send -->
+  <section class="pane" aria-label="Send to the host">
+    <div class="tabs" role="tablist">
+      <button role="tab" aria-selected="true" aria-controls="tab-event" id="t-event">Push event</button>
+      <button role="tab" aria-selected="false" aria-controls="tab-scenario" id="t-scenario">Scenarios<span class="count" id="armed-flag" hidden>armed</span></button>
+      <button role="tab" aria-selected="false" aria-controls="tab-held" id="t-held">Held replies<span class="count" id="held-count" hidden>0</span></button>
+      <button role="tab" aria-selected="false" aria-controls="tab-raw" id="t-raw">Raw frame</button>
+      <button role="tab" aria-selected="false" aria-controls="tab-freeze" id="t-freeze">Unresponsive<span class="count" id="freeze-flag" hidden></span></button>
+    </div>
+
+    <div class="tabpanel block" role="tabpanel" id="tab-event" aria-labelledby="t-event">
+      <div class="row">
+        <label for="ev-type">Notification</label>
+        <select id="ev-type" class="grow"></select>
+      </div>
+      <div class="row" id="ev-custom-row" hidden>
+        <label for="ev-custom">payload_type</label>
+        <input id="ev-custom" type="text" class="grow" value="NukeRenderProgressEvent">
+      </div>
+      <div class="presets" id="ev-presets"></div>
+      <textarea id="ev-json" spellcheck="false" aria-label="Notification payload JSON"></textarea>
+      <div class="row">
+        <label for="ev-topic">Topic</label>
+        <input id="ev-topic" type="text" class="grow" placeholder="Blank sends to each host's event topic">
+      </div>
+      <div class="row">
+        <button id="ev-send" class="primary" type="button">Send event</button>
+        <span class="hint" id="ev-msg"></span>
+      </div>
+      <p class="hint">Leave Topic blank to reach every connected host on the event topic it was given. In Real engine mode a host that came through Griptape Cloud listens on the mock's topic, and a local one on the real engine's. Pushed events bypass the bridge check. Dashed presets are values a tolerant host must ignore rather than fail on.</p>
+    </div>
+
+    <div class="tabpanel block" role="tabpanel" id="tab-scenario" aria-labelledby="t-scenario" hidden>
+      <div class="row"><label for="sc-step">Step</label><input id="sc-step" type="number" min="0" step="50" value="400"> <label for="sc-step">ms</label></div>
+      <p class="hint">Scenarios push event sequences only, so mock state stays as it is. For a run the host can also query, leave Execute on Simulate and execute from the host.</p>
+      <p class="hint">The last one instead arms a one-off failed reply: play it, then run from Nuke.</p>
+      <div class="freeze-status armed" id="sc-armed" hidden></div>
+      <div id="scenarios"></div>
+    </div>
+
+    <div class="tabpanel block" role="tabpanel" id="tab-held" aria-labelledby="t-held" hidden>
+      <div id="held"><div class="empty">Nothing held. Set a verb to Hold, then send that verb from the host.</div></div>
+    </div>
+
+    <div class="tabpanel block" role="tabpanel" id="tab-raw" aria-labelledby="t-raw" hidden>
+      <div class="row">
+        <label for="raw-target">Send to</label>
+        <select id="raw-target" class="grow"></select>
+      </div>
+      <div class="row" id="raw-topic-row">
+        <label for="raw-topic">Topic</label>
+        <input id="raw-topic" type="text" class="grow" placeholder="Blank sends to each host's event topic">
+      </div>
+      <div class="presets" id="raw-presets"></div>
+      <textarea id="raw-text" spellcheck="false" aria-label="Raw frame text"></textarea>
+      <div class="row">
+        <label><input id="raw-binary" type="checkbox"> Binary frame</label>
+        <button id="raw-send" class="primary" type="button">Send frame</button>
+      </div>
+      <p class="hint">Sent exactly as typed, valid JSON or not.</p>
+    </div>
+
+    <div class="tabpanel block" role="tabpanel" id="tab-freeze" aria-labelledby="t-freeze" hidden>
+      <div class="freeze-status" id="fz-status" aria-live="polite"></div>
+      <div class="knobs">
+        <label for="fz-mode">It goes</label>
+        <select id="fz-mode">
+          <option value="silent">Silent, heartbeats included</option>
+          <option value="keep_heartbeats">Silent, but still answers heartbeats</option>
+          <option value="vanish">Silent, and leaves Griptape Cloud's engine list</option>
+        </select>
+        <label for="fz-backlog">Meanwhile</label>
+        <select id="fz-backlog">
+          <option value="drop">Lose its replies and events</option>
+          <option value="hold">Hold them, send them on recovery</option>
+        </select>
+        <label for="fz-delay">After Execute</label>
+        <span><input id="fz-delay" type="number" min="0" step="100"> <label for="fz-delay">ms</label></span>
+        <label for="fz-after">Recover after</label>
+        <span><input id="fz-after" type="number" min="0" step="5"> <label for="fz-after">s (0 waits for you)</label></span>
+      </div>
+      <div class="row">
+        <button id="fz-arm" class="primary" type="button">Arm for the next Execute</button>
+        <button id="fz-now" type="button">Go unresponsive now</button>
+        <button id="fz-recover" type="button">Recover</button>
+      </div>
+      <p class="hint">Arm, then run the workflow from Nuke. The Execute reply goes out, and after the delay the engine stops answering: no replies and no events, in either backend. In Real engine mode the real engine keeps running behind the mock; only what reaches Nuke stops.</p>
+      <p class="hint">Hold plays a stalled engine that catches up: on recovery the host gets the stale events and late replies in order. Lose plays one whose output is gone, so the host has to find out with GetExecutionState. NukePingRequest goes unanswered too, but transport pings still answer, so the connection stays up. Anything you send by hand from this panel still goes out.</p>
+    </div>
+  </section>
+
+  <!-- Right: what crossed the wire -->
+  <section class="pane" id="log-pane" aria-label="Frame log">
+    <div class="logbar">
+      <input id="log-filter" type="text" placeholder="Filter by verb, payload type, request id…" aria-label="Filter log">
+      <div class="kinds" id="log-kinds"></div>
+      <button id="log-pause" type="button" aria-pressed="false">Pause</button>
+      <button id="log-clear" type="button">Clear</button>
+    </div>
+    <div id="log" aria-live="off"></div>
+  </section>
+</main>
+
+<dialog id="rule-dialog" aria-labelledby="rule-title">
+  <div class="dhead"><h3 id="rule-title">Reply bodies</h3><span class="hint" id="rule-verb"></span></div>
+  <div class="dbody">
+    <div>
+      <div class="side-title ok">Success body</div>
+      <div class="presets" id="rule-ok-presets"></div>
+      <textarea id="rule-ok" spellcheck="false" aria-label="Success result body"></textarea>
+    </div>
+    <div>
+      <div class="side-title bad">Failure body</div>
+      <div class="presets" id="rule-bad-presets"></div>
+      <textarea id="rule-bad" spellcheck="false" aria-label="Failure result body"></textarea>
+    </div>
+  </div>
+  <p class="hint" style="padding: 0 16px">This is the <code>payload.result</code> object. The mock wraps it in the result envelope with the right <code>result_type</code>, <code>request_id</code>, and topic. <code>{{claim_holder}}</code> becomes the current claim holder.</p>
+  <div class="dfoot">
+    <button id="rule-reset" type="button">Use defaults</button>
+    <button id="rule-cancel" type="button">Cancel</button>
+    <button id="rule-save" class="primary" type="button">Save bodies</button>
+  </div>
+</dialog>
+
+<script>
+"use strict";
+const $ = (sel) => document.querySelector(sel);
+const el = (tag, attrs = {}, ...kids) => {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === "class") node.className = v;
+    else if (k === "text") node.textContent = v;
+    else if (k.startsWith("on")) node.addEventListener(k.slice(2), v);
+    else if (v === true) node.setAttribute(k, "");
+    else if (v !== false && v != null) node.setAttribute(k, v);
+  }
+  for (const kid of kids.flat()) if (kid != null) node.append(kid);
+  return node;
+};
+const pretty = (v) => JSON.stringify(v, null, 2);
+const short = (verb) => verb.replace(/^Nuke/, "").replace(/(Request|Event)$/, "");
+const clock = (ts) => new Date(ts * 1000).toLocaleTimeString([], { hour12: false });
+
+let ws = null, hello = null, state = null, paused = false, pausedBuffer = [];
+const MODE_LABELS = { auto: "Simulate", success: "Success", failure: "Failure", hold: "Hold", drop: "Drop" };
+const KIND_LABELS = { request: "request", success: "success", failure: "failure", event: "event", relay: "cloud", control: "control", raw: "raw", note: "note" };
+const RELAY_STATUS = {
+  off: "Off.", no_key: "", connecting: "Connecting to Griptape Cloud…", connected: "Connected to Griptape Cloud.",
+  reconnecting: "Lost Griptape Cloud. Reconnecting…", refused: "", error: "",
+};
+const shownKinds = new Set(Object.keys(KIND_LABELS));
+
+function send(msg) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(msg)); }
+
+function connect() {
+  ws = new WebSocket(`ws://${location.host}/control`);
+  ws.onopen = () => { $("#conn-state").textContent = "Panel connected"; };
+  ws.onclose = () => { $("#conn-state").textContent = "Panel lost the mock. Retrying…"; setTimeout(connect, 1200); };
+  ws.onmessage = (e) => {
+    const msg = JSON.parse(e.data);
+    if (msg.t === "hello") { hello = msg; state = msg.state; buildOnce(); renderState(); $("#log").replaceChildren(); msg.log.forEach(addLog); }
+    else if (msg.t === "state") { state = msg.state; renderState(); }
+    else if (msg.t === "log") { paused ? pausedBuffer.push(msg.entry) : addLog(msg.entry); }
+    else if (msg.t === "log_cleared") { $("#log").replaceChildren(); }
+  };
+}
+
+function holder() { return (state && state.sim.claim_holder) || "Nuke 16.0v7 shot_040 dan"; }
+function fillTokens(text) { return text.split("{{claim_holder}}").join(holder()); }
+
+/* ---------- one-time construction ---------- */
+let built = false;
+function buildOnce() {
+  if (built) return; built = true;
+
+  // Reply rules
+  const tbody = $("#rules");
+  for (const verb of hello.verbs) {
+    const select = el("select", { "aria-label": `${verb} reply`, onchange: (e) => send({ op: "set_rule", verb, mode: e.target.value }) },
+      hello.modes.map((m) => el("option", { value: m, text: MODE_LABELS[m] })));
+    const delay = el("input", { type: "number", min: 0, step: 100, value: 0, "aria-label": `${verb} delay in ms`, title: "Delay before replying, ms",
+      onchange: (e) => send({ op: "set_rule", verb, delay_ms: Number(e.target.value) || 0 }) });
+    const edit = el("button", { class: "small", type: "button", text: "Bodies", onclick: () => openRule(verb) });
+    tbody.append(el("tr", { "data-verb": verb },
+      el("td", { class: "verb", title: verb, text: short(verb) }), el("td", {}, select), el("td", {}, delay), el("td", {}, edit)));
+  }
+
+  // Event composer
+  const types = [...hello.notifications, "custom"];
+  $("#ev-type").replaceChildren(...types.map((t) => el("option", { value: t, text: t === "custom" ? "Other payload_type…" : t })));
+  $("#ev-type").onchange = renderEventPresets;
+  renderEventPresets();
+  $("#ev-send").onclick = () => {
+    const box = $("#ev-json");
+    let payload;
+    try { payload = JSON.parse(box.value); box.classList.remove("bad"); } catch (err) { box.classList.add("bad"); $("#ev-msg").textContent = `Payload is not valid JSON: ${err.message}`; return; }
+    const type = $("#ev-type").value === "custom" ? $("#ev-custom").value.trim() : $("#ev-type").value;
+    send({ op: "notify", payload_type: type, payload, topic: $("#ev-topic").value.trim() || null });
+    $("#ev-msg").textContent = `Sent ${type}.`;
+  };
+
+  // Scenarios
+  $("#scenarios").replaceChildren(...hello.scenarios.map((s) => el("div", { class: "scenario" },
+    el("div", { class: "title", text: s.label }),
+    el("button", { type: "button", text: "Play", onclick: () => send({ op: "scenario", id: s.id, step_ms: Number($("#sc-step").value) || 0 }) }),
+    el("div", { class: "desc", text: s.description }))));
+
+  // Raw frames
+  const rawPresets = [
+    ["Malformed JSON", '{"type": "app_event", "payload": {'],
+    ["JSON array, not an object", '[1, 2, 3]'],
+    ["Result for a request this host never sent", JSON.stringify({ type: "success_result", topic: "nuke/reply", payload: { event_type: "EventResultSuccess", request_type: "NukeGetExecutionStateRequest", request: {}, result_type: "NukeGetExecutionStateResultSuccess", result: { running: false, active_nodes: [], involved_nodes: [] }, request_id: "not-yours", response_topic: "nuke/reply" } }, null, 2)],
+    ["App event with no payload", '{"type": "app_event", "topic": "", "payload": {"event_type": "AppEvent", "payload_type": "NukeNodeStateEvent"}}'],
+    ["Pong nobody asked for", '{"type": "pong", "id": "unsolicited"}'],
+  ];
+  $("#raw-presets").replaceChildren(...rawPresets.map(([label, text]) => el("button", { type: "button", text: label, onclick: () => { $("#raw-text").value = text; } })));
+  $("#raw-target").onchange = () => { $("#raw-topic-row").hidden = $("#raw-target").value !== ""; };
+  $("#raw-send").onclick = () => {
+    const target = $("#raw-target").value;
+    send({ op: "raw", text: $("#raw-text").value, conn: target === "" ? null : Number(target), topic: $("#raw-topic").value.trim() || null, binary: $("#raw-binary").checked });
+  };
+
+  // Mock engine knobs
+  $("#sim-run-plan").onchange = (e) => send({ op: "sim", key: "run_plan", value: e.target.value });
+  $("#sim-load-plan").onchange = (e) => send({ op: "sim", key: "load_plan", value: e.target.value });
+  $("#sim-step").onchange = (e) => send({ op: "sim", key: "step_ms", value: Number(e.target.value) || 0 });
+  $("#sim-loaded").onchange = (e) => send({ op: "sim", key: "loaded", value: e.target.value });
+  $("#sim-project").onchange = (e) => send({ op: "sim", key: "current_project", value: e.target.value });
+  $("#sim-versions").onchange = (e) => send({ op: "sim", key: "supported_versions", value: e.target.value });
+  $("#sim-bridge").onchange = (e) => send({ op: "sim", key: "bridge_installed", value: e.target.checked });
+  $("#sim-verbs").onchange = (e) => send({ op: "sim", key: "verbs_registered", value: e.target.checked });
+  $("#release-claim").onclick = () => send({ op: "release_claim" });
+  $("#reset").onclick = () => { if (confirm("Reset mock state, reply rules, and held requests?")) send({ op: "reset_sim" }); };
+  $("#be-sim").onchange = () => send({ op: "relay_enable", on: false });
+  $("#cloud-list").onchange = (e) => send({ op: "cloud_list", on: e.target.checked });
+  $("#be-relay").onchange = () => send({ op: "relay_enable", on: true });
+
+  // Unresponsive engine
+  const fzConfig = (key, value) => send({ op: "freeze_config", [key]: value });
+  $("#fz-mode").onchange = (e) => fzConfig("mode", e.target.value);
+  $("#fz-backlog").onchange = (e) => fzConfig("backlog", e.target.value);
+  $("#fz-delay").onchange = (e) => fzConfig("arm_delay_ms", Number(e.target.value) || 0);
+  $("#fz-after").onchange = (e) => fzConfig("recover_after_s", Number(e.target.value) || 0);
+  $("#fz-arm").onclick = () => state.freeze && send({ op: "freeze_arm", on: !state.freeze.armed });
+  $("#fz-now").onclick = () => send({ op: "freeze_now" });
+  $("#fz-recover").onclick = () => send({ op: "recover" });
+  setInterval(() => { if (state && state.freeze && state.freeze.active) renderFreeze(); }, 1000);
+
+  // Log controls
+  $("#log-kinds").replaceChildren(...Object.keys(KIND_LABELS).map((k) => el("label", { class: `k-${k}` },
+    el("input", { type: "checkbox", checked: true, onchange: (e) => { e.target.checked ? shownKinds.add(k) : shownKinds.delete(k); applyFilter(); } }), KIND_LABELS[k])));
+  $("#log-filter").oninput = applyFilter;
+  $("#log-pause").onclick = (e) => {
+    paused = !paused; e.target.textContent = paused ? `Resume (${pausedBuffer.length})` : "Pause"; e.target.setAttribute("aria-pressed", paused);
+    if (!paused) { pausedBuffer.forEach(addLog); pausedBuffer = []; }
+  };
+  $("#log-clear").onclick = () => send({ op: "clear_log" });
+  $("#copy-url").onclick = () => navigator.clipboard && navigator.clipboard.writeText($("#engine-url").textContent);
+
+  // Tabs
+  const tabs = [...document.querySelectorAll('[role=tab]')];
+  tabs.forEach((tab) => tab.addEventListener("click", () => {
+    tabs.forEach((t) => { const on = t === tab; t.setAttribute("aria-selected", on); document.getElementById(t.getAttribute("aria-controls")).hidden = !on; });
+  }));
+
+  $("#rule-cancel").onclick = () => $("#rule-dialog").close();
+}
+
+function renderEventPresets() {
+  const type = $("#ev-type").value;
+  $("#ev-custom-row").hidden = type !== "custom";
+  const list = hello.notification_presets.filter((p) => type === "custom" ? !hello.notifications.includes(p.payload_type) : p.payload_type === type);
+  const box = $("#ev-presets");
+  box.replaceChildren(...list.map((p) => el("button", { type: "button", class: p.edge ? "edge" : "", text: p.label, "aria-pressed": "false", onclick: (e) => {
+    [...box.children].forEach((b) => b.setAttribute("aria-pressed", b === e.target));
+    if (type === "custom") $("#ev-custom").value = p.payload_type;
+    $("#ev-json").value = fillTokens(pretty(p.payload)); $("#ev-json").classList.remove("bad");
+  } })));
+  if (box.firstChild) box.firstChild.click(); else $("#ev-json").value = "{}";
+}
+
+/* ---------- state ---------- */
+function setIfIdle(node, value, prop = "value") { if (document.activeElement !== node && node[prop] !== value) node[prop] = value; }
+
+function topicHint(topics) {
+  // Blank fans out to every event topic a host is on; a typed topic is sent as is.
+  return topics.length ? `Blank sends to ${topics.join(" and ")}` : "Blank sends to each host's event topic";
+}
+
+function renderState() {
+  const s = state, sim = s.sim, relay = s.relay, relaying = relay.enabled;
+  $("#engine-url").textContent = s.engine.url;
+  $("#ev-topic").placeholder = topicHint(s.engine.live_event_topics);
+  $("#raw-topic").placeholder = topicHint(s.engine.live_event_topics);
+
+  const hostsPill = el("span", {}, el("span", { class: `dot ${s.connections.length ? "on" : ""}` }), el("b", { text: String(s.connections.length) }), s.connections.length === 1 ? " host" : " hosts");
+  const cloudPill = relay.listed ? el("span", {}, el("span", { class: `dot ${relay.status === "connected" ? "on" : "off"}` }), "listed on Griptape Cloud") : null;
+  if (relaying) {
+    const target = relay.engines.find((e) => e.engine_id === relay.target_engine_id);
+    const dot = relay.status === "connected" ? "on" : relay.status === "refused" || relay.status === "error" ? "off" : "run";
+    $("#status").replaceChildren(hostsPill,
+      el("span", {}, el("span", { class: `dot ${dot}` }), "relay ", el("b", { text: relay.status })),
+      el("span", {}, "engine ", el("b", { text: target ? target.engine_name : (relay.target_engine_id || "none selected") })),
+      el("span", {}, "in flight ", el("b", { text: String(relay.pending) })), cloudPill || "");
+  } else {
+    const runDot = sim.running ? "run" : "on";
+    $("#status").replaceChildren(hostsPill,
+      el("span", {}, "claim ", el("b", { text: sim.claim_holder || "none" })),
+      el("span", {}, "loaded ", el("b", { text: sim.loaded || "nothing" })),
+      el("span", {}, el("span", { class: `dot ${runDot}` }), el("b", { text: sim.running ? `running ${sim.active_nodes.join(", ")}` : (sim.last_outcome ? `idle, last ${sim.last_outcome}` : "idle") })),
+      el("span", {}, el("span", { class: `dot ${sim.bridge_installed ? "on" : "off"}` }), sim.bridge_installed ? "events flowing" : "bridge not installed"), cloudPill || "");
+  }
+  const fz = s.freeze || {};
+  if (fz.active || fz.armed) $("#status").append(el("span", { class: fz.active ? "warn" : "" },
+    el("span", { class: `dot ${fz.active ? "off" : "run"}` }), el("b", { text: fz.active ? "unresponsive" : "armed to go unresponsive" })));
+  renderRelay(s);
+  renderFreeze();
+
+  // Hosts
+  const hosts = $("#hosts");
+  const emptyHosts = relay.listed
+    ? `No host yet. In Nuke, pick ${relay.listed_name} from the engine list, or point a local client at the URL above.`
+    : "No host connected. Point the Nuke client at the URL above.";
+  if (!s.connections.length) hosts.replaceChildren(el("div", { class: "empty", text: emptyHosts }));
+  else hosts.replaceChildren(...s.connections.map((c) => c.cloud ? cloudHost(c) : el("div", { class: "host" },
+    el("div", { class: "name", text: `#${c.id} ${c.client_name || "(has not sent NukeConnectRequest)"}` }),
+    el("div", { class: "meta", text: `${c.peer} on ${c.path}, ${c.frames_in} frames in, ${c.frames_out} out` }),
+    c.subscriptions.length ? c.subscriptions.map((t) => el("div", { class: `sub ${t === s.engine.event_topic ? "event" : ""}`, text: t === s.engine.event_topic ? `${t}  (event topic)` : t }))
+      : el("div", { class: "warn", text: "Subscribed to nothing, so it receives no replies or events." }),
+    c.subscriptions.length && !c.on_event_topic ? el("div", { class: "warn", text: "Not on the event topic: it will see replies but no notifications." }) : null,
+    el("div", { class: "row" },
+      el("button", { class: "small", type: "button", text: "Close", title: "Send a close frame (1001)", onclick: () => send({ op: "close_conn", conn: c.id, abrupt: false }) }),
+      el("button", { class: "small danger", type: "button", text: "Drop TCP", title: "Abort with no close frame, like a crashed engine", onclick: () => send({ op: "close_conn", conn: c.id, abrupt: true }) })),
+  )));
+
+  // Raw target options
+  const target = $("#raw-target"), keep = target.value;
+  target.replaceChildren(el("option", { value: "", text: "Every host on a topic" }), ...s.connections.map((c) => el("option", { value: String(c.id), text: c.cloud ? `Host #${c.id} on its reply topic` : `Host #${c.id} directly` })));
+  target.value = [...target.options].some((o) => o.value === keep) ? keep : "";
+  $("#raw-topic-row").hidden = target.value !== "";
+
+  // Rules: in relay mode the default answer is the real engine's
+  const autoLabel = relaying ? "Real engine" : "Simulate";
+  $("#rules-hint").textContent = relaying
+    ? "Real engine forwards the verb through Griptape Cloud and passes the engine's reply back. Success, Failure, Hold, and Drop intercept it here, so the real engine never sees that request."
+    : "Simulate answers from fixtures with the library's own checks and wording. Success and Failure send the body set under Bodies. Hold waits for you to reply from Held replies. Drop never answers, so the host times out.";
+  $("#sim-block").classList.toggle("muted", relaying);
+  $("#sim-relay-note").hidden = !relaying;
+  for (const row of document.querySelectorAll("#rules tr")) {
+    const rule = s.rules[row.dataset.verb];
+    const [select, delay] = row.querySelectorAll("select, input");
+    if (select.options[0].textContent !== autoLabel) select.options[0].textContent = autoLabel;
+    setIfIdle(select, rule.mode); setIfIdle(delay, String(rule.delay_ms));
+    select.className = `mode-${rule.mode}`;
+    row.classList.toggle("changed", rule.mode !== "auto" || rule.delay_ms > 0 || !!rule.success || !!rule.failure);
+  }
+
+  // Knobs
+  setIfIdle($("#sim-run-plan"), sim.run_plan); setIfIdle($("#sim-load-plan"), sim.load_plan);
+  setIfIdle($("#sim-step"), String(sim.step_ms)); setIfIdle($("#sim-versions"), sim.supported_versions.join(", "));
+  setIfIdle($("#sim-bridge"), sim.bridge_installed, "checked"); setIfIdle($("#sim-verbs"), sim.verbs_registered, "checked");
+  const loaded = $("#sim-loaded");
+  if (loaded.options.length !== sim.workflows.length + 1) loaded.replaceChildren(el("option", { value: "", text: "nothing" }), ...sim.workflows.map((w) => el("option", { value: w.id, text: w.id })));
+  setIfIdle(loaded, sim.loaded);
+  const project = $("#sim-project");
+  if (project.options.length !== sim.projects.length) project.replaceChildren(...sim.projects.map((p) => el("option", { value: p.id, text: p.name })));
+  setIfIdle(project, sim.current_project);
+
+  renderHeld();
+  renderArmed(s);
+  for (const b of document.querySelectorAll(".held .auto-answer")) b.textContent = relaying ? "Forward to the real engine" : "Let the mock answer";
+}
+
+/* ---------- relay ---------- */
+let relayBuilt = false;
+function cloudHost(c) {
+  return el("div", { class: "host" },
+    el("div", { class: "name" }, `#${c.id} ${c.client_name || "(has not sent NukeConnectRequest)"}`, el("span", { class: "via", text: "via Griptape Cloud" })),
+    el("div", { class: "meta", text: `${c.frames_in} requests in, ${c.frames_out} frames out` }),
+    el("div", { class: "sub", text: `${c.path}  (its reply topic)` }),
+    el("div", { class: "sub event", text: `${state.relay.listed ? state.engine.event_topic : ""}  (mock's event topic)` }),
+    el("div", { class: "row" },
+      el("button", { class: "small", type: "button", text: "Forget", title: "Drop it from this list. It comes back on its next request.", onclick: () => send({ op: "close_conn", conn: c.id }) })));
+}
+
+function renderRelay(s) {
+  const relay = s.relay, box = $("#relay-info");
+  setIfIdle($("#be-sim"), !relay.enabled, "checked");
+  setIfIdle($("#be-relay"), relay.enabled, "checked");
+  setIfIdle($("#cloud-list"), relay.listed, "checked");
+  $("#cloud-list").disabled = !relay.key_source;
+  const lines = [];
+  lines.push(relay.key_source
+    ? el("div", { class: "relay-line", text: `Using GT_CLOUD_API_KEY from ${relay.key_source}.` })
+    : el("div", { class: "relay-line warn", text: "No GT_CLOUD_API_KEY found. Set it in the environment the mock starts from, or pass --env-file, then restart the mock." }));
+  const message = RELAY_STATUS[relay.status] || "";
+  const bad = ["no_key", "refused", "error"].includes(relay.status);
+  if (relay.enabled || relay.listed || bad) lines.push(el("div", { class: `relay-line ${bad ? "warn" : ""}`, text: message || relay.detail }));
+  if (relay.listed) {
+    const reg = s.registry;
+    const regBad = ["refused", "error", "no_registry", "no_key"].includes(reg.status);
+    lines.push(el("div", { class: "relay-line" }, "Listed as ", el("b", { text: relay.listed_name }), "."));
+    lines.push(el("div", { class: `relay-line ${regBad ? "warn" : ""}`, text: reg.detail || "Joining Griptape Cloud's engine list…" }));
+    if (reg.listing.length) {
+      lines.push(el("div", { class: "hint", text: "Griptape Cloud's engine list, which Nuke reads:" }));
+      for (const e of reg.listing) lines.push(el("div", { class: `sub ${e.mine ? "event" : ""}`, text: `${e.engine_name || "(no name)"}${e.mine ? "  (this mock)" : ""}  ${e.engine_id}` }));
+    } else if (reg.listing_detail) lines.push(el("div", { class: "hint", text: reg.listing_detail }));
+    lines.push(el("div", { class: "hint", text: `${relay.heartbeats_answered} heartbeats answered. Engine id ${relay.listed_engine_id}.` }));
+  }
+  if (relay.enabled) {
+    const select = el("select", { "aria-label": "Engine to relay to", class: "grow", onchange: (e) => send({ op: "relay_select", engine_id: e.target.value }) },
+      el("option", { value: "", text: relay.engines.length ? "Choose an engine" : "No engines found yet" }),
+      relay.engines.map((e) => {
+        const about = [e.engine_os, e.engine_version, e.orchestrator_engine_id ? "worker" : ""].filter(Boolean).join(", ");
+        return el("option", { value: e.engine_id, text: about ? `${e.engine_name} (${about})` : e.engine_name });
+      }));
+    if (relay.target_engine_id && !relay.engines.some((e) => e.engine_id === relay.target_engine_id))
+      select.append(el("option", { value: relay.target_engine_id, text: relay.target_engine_id }));
+    select.value = relay.target_engine_id;
+    const idInput = el("input", { type: "text", class: "grow", placeholder: "or paste an engine id", "aria-label": "Engine id" });
+    lines.push(el("div", { class: "row" }, select, el("button", { type: "button", class: "small", text: "Find engines", onclick: () => send({ op: "relay_discover" }) })));
+    lines.push(el("div", { class: "row" }, idInput, el("button", { type: "button", class: "small", text: "Use id", onclick: () => idInput.value.trim() && send({ op: "relay_select", engine_id: idInput.value.trim() }) })));
+    if (relay.event_topic) lines.push(el("div", { class: "relay-line" }, "Event topic ", el("span", { class: "sub event", text: relay.event_topic })));
+    const filters = el("div", { class: "filters" }, el("div", { class: "hint", text: "Real notifications passed to the host:" }),
+      hello.notifications.map((n) => el("label", {}, el("input", { type: "checkbox", checked: relay.event_filters[n] !== "drop",
+        onchange: (e) => send({ op: "relay_event_filter", payload_type: n, action: e.target.checked ? "pass" : "drop" }) }), ` ${short(n)}`)));
+    lines.push(filters);
+  }
+  const focused = box.contains(document.activeElement);
+  if (!focused || !relayBuilt) { box.replaceChildren(...lines); relayBuilt = true; }
+  $("#be-relay").disabled = !relay.key_source;
+}
+
+/* ---------- one-off failures armed from Scenarios ---------- */
+function renderArmed(s) {
+  const armed = s.armed_failures || [];
+  const box = $("#sc-armed");
+  box.hidden = !armed.length;
+  $("#armed-flag").hidden = !armed.length;
+  box.replaceChildren(...armed.map((verb) => el("div", { class: "row" },
+    el("span", { class: "grow" }, el("b", { text: "Armed" }), ` The next ${short(verb)} from the host gets EventResultFailure once.`),
+    el("button", { class: "small", type: "button", text: "Disarm", onclick: () => send({ op: "disarm_failure", verb }) }))));
+}
+
+/* ---------- unresponsive engine ---------- */
+const FREEZE_HOW = {
+  silent: "Answering nothing, heartbeats included.",
+  keep_heartbeats: "Answering heartbeats only, so it still looks alive.",
+  vanish: "Answering nothing, and out of Griptape Cloud's engine list.",
+};
+function renderFreeze() {
+  const f = state.freeze, box = $("#fz-status");
+  if (!f) {
+    // The panel page is read from disk on each load, so it can be newer than the mock process serving it.
+    box.className = "freeze-status armed";
+    box.replaceChildren(el("b", { text: "Restart the mock to use this" }), el("div", { text: "The mock that is running predates this tab. Stop it with Ctrl+C and start it again." }));
+    for (const id of ["#fz-arm", "#fz-now", "#fz-recover", "#fz-mode", "#fz-backlog", "#fz-delay", "#fz-after"]) $(id).disabled = true;
+    return;
+  }
+  setIfIdle($("#fz-mode"), f.mode); setIfIdle($("#fz-backlog"), f.backlog);
+  setIfIdle($("#fz-delay"), String(f.arm_delay_ms)); setIfIdle($("#fz-after"), String(f.recover_after_s));
+  box.className = `freeze-status ${f.active ? "active" : f.armed ? "armed" : ""}`;
+  if (f.active) {
+    const secs = Math.max(0, Math.round(Date.now() / 1000 - f.since));
+    const left = f.recover_after_s > 0 ? ` Recovers by itself in ${Math.max(0, Math.ceil(f.recover_after_s - secs))} s.` : "";
+    const kept = f.backlog === "hold" ? `Holding ${f.held_frames} frame(s) and ${f.held_requests} request(s).` : `Lost ${f.dropped_frames} frame(s) and ${f.dropped_requests} request(s).`;
+    box.replaceChildren(el("b", { text: `Unresponsive for ${secs} s` }), el("span", { class: "hint", text: ` (${f.reason})` }),
+      el("div", { text: FREEZE_HOW[f.mode] + left }),
+      el("div", { class: "counts", text: state.relay.listed ? `${kept} ${f.unanswered_heartbeats} heartbeat(s) unanswered.` : kept }));
+  } else if (f.armed) {
+    box.replaceChildren(el("b", { text: "Armed" }), el("div", { text: `Goes unresponsive ${f.arm_delay_ms} ms after the next Execute starts. Run the workflow from Nuke.` }));
+  } else {
+    box.replaceChildren(el("b", { text: "Responsive" }), el("div", { class: "counts", text: "Answering as set under Replies." }));
+  }
+  $("#fz-arm").textContent = f.armed ? "Disarm" : "Arm for the next Execute";
+  $("#fz-arm").disabled = f.active;
+  $("#fz-now").disabled = f.active;
+  $("#fz-recover").disabled = !f.active;
+  const flag = $("#freeze-flag");
+  flag.hidden = !(f.active || f.armed);
+  flag.textContent = f.active ? "on" : "armed";
+  flag.classList.toggle("stop", f.active);
+}
+
+/* ---------- held replies ---------- */
+const heldDrafts = new Map();
+function renderHeld() {
+  const list = state.held;
+  $("#held-count").hidden = !list.length; $("#held-count").textContent = list.length;
+  const box = $("#held");
+  const live = new Set(list.map((h) => h.hold_id));
+  for (const id of heldDrafts.keys()) if (!live.has(id)) heldDrafts.delete(id);
+  if (!list.length) { box.replaceChildren(el("div", { class: "empty", text: "Nothing held. Set a verb to Hold, then send that verb from the host." })); return; }
+  const existing = new Map([...box.querySelectorAll(".held")].map((n) => [n.dataset.id, n]));
+  box.replaceChildren(...list.map((h) => existing.get(h.hold_id) || heldCard(h)));
+}
+
+function heldCard(h) {
+  const presets = hello.reply_presets[h.verb] || [];
+  const area = el("textarea", { spellcheck: "false", "aria-label": `Reply body for ${h.verb}` });
+  let ok = true;
+  const label = el("span", { class: "hint" });
+  const pick = (p) => { area.value = fillTokens(pretty(p.body)); ok = p.ok; label.textContent = p.ok ? "Sends as success" : "Sends as failure"; area.classList.remove("bad"); };
+  const presetRow = el("div", { class: "presets" }, presets.map((p) => el("button", { type: "button", text: `${p.ok ? "✓" : "✕"} ${p.label}`, onclick: () => pick(p) })));
+  if (presets.length) pick(presets[0]);
+  const body = () => { try { area.classList.remove("bad"); return JSON.parse(area.value); } catch { area.classList.add("bad"); return null; } };
+  return el("div", { class: "held", "data-id": h.hold_id },
+    el("div", { class: "head" }, el("b", { text: short(h.verb) }), el("span", { class: "hint", text: `from host #${h.conn_id}, request_id ${h.request_id}` })),
+    el("details", {}, el("summary", { text: "Request as the engine read it" }), el("pre", { text: pretty(h.request) })),
+    presetRow, area,
+    el("div", { class: "row" },
+      el("button", { class: "primary", type: "button", text: "Send reply", onclick: () => { const b = body(); if (b) send({ op: "reply_held", hold_id: h.hold_id, kind: ok ? "success" : "failure", body: b }); } }),
+      label,
+      el("span", { class: "grow" }),
+      el("button", { type: "button", class: "auto-answer", text: state.relay.enabled ? "Forward to the real engine" : "Let the mock answer", onclick: () => send({ op: "reply_held", hold_id: h.hold_id, kind: "auto" }) }),
+      el("button", { class: "danger", type: "button", text: "Drop", onclick: () => send({ op: "reply_held", hold_id: h.hold_id, kind: "drop" }) })));
+}
+
+/* ---------- rule bodies dialog ---------- */
+function openRule(verb) {
+  const presets = hello.reply_presets[verb] || [];
+  const rule = state.rules[verb];
+  const okP = presets.filter((p) => p.ok), badP = presets.filter((p) => !p.ok);
+  $("#rule-title").textContent = short(verb);
+  $("#rule-verb").textContent = `Sent when ${verb} is set to Success or Failure`;
+  const fill = (area, row, list, current) => {
+    row.replaceChildren(...list.map((p) => el("button", { type: "button", text: p.label, onclick: () => { area.value = pretty(p.body); area.classList.remove("bad"); } })));
+    area.value = pretty(current || (list[0] && list[0].body) || {});
+    area.classList.remove("bad");
+  };
+  fill($("#rule-ok"), $("#rule-ok-presets"), okP, rule.success);
+  fill($("#rule-bad"), $("#rule-bad-presets"), badP, rule.failure);
+  $("#rule-reset").onclick = () => { send({ op: "set_rule", verb, success: null, failure: null }); $("#rule-dialog").close(); };
+  $("#rule-save").onclick = () => {
+    const parse = (area) => { try { area.classList.remove("bad"); return JSON.parse(area.value); } catch { area.classList.add("bad"); return undefined; } };
+    const success = parse($("#rule-ok")), failure = parse($("#rule-bad"));
+    if (success === undefined || failure === undefined) return;
+    send({ op: "set_rule", verb, success, failure });
+    $("#rule-dialog").close();
+  };
+  $("#rule-dialog").showModal();
+}
+
+/* ---------- log ---------- */
+const MAX_ROWS = 1500;
+function addLog(entry) {
+  const dirMark = { in: "→", out: "←", up: "↑", down: "↓", note: "·" }[entry.dir] || "";
+  const where = entry.dir === "in" ? `from #${entry.conn}`
+    : entry.dir === "up" ? "to Griptape Cloud"
+    : entry.dir === "down" ? "from Griptape Cloud"
+    : entry.delivered ? (entry.delivered.length ? `to #${entry.delivered.join(", #")}` : "to nobody")
+    : entry.conn ? `#${entry.conn}` : "";
+  const searchable = `${entry.label} ${gist(entry)} ${entry.note || ""} ${typeof entry.frame === "string" ? entry.frame : JSON.stringify(entry.frame || "")}`.toLowerCase();
+  const row = el("div", { class: `entry k-${entry.kind} dir-${entry.dir}`, "data-kind": entry.kind });
+  row._search = searchable;
+  const line = el("div", { class: "line", tabindex: "0", role: "button", "aria-expanded": "false" },
+    el("span", { class: "ts", text: clock(entry.ts) }), el("span", { class: "dir", text: dirMark }),
+    el("span", { class: "tile", text: KIND_LABELS[entry.kind] || entry.kind }),
+    el("span", { class: "label", title: `${entry.label} ${gist(entry)}`.trim() }, entry.label, el("span", { class: "gist", text: gist(entry) })),
+    el("span", { class: "where", text: where }));
+  row.append(line);
+  if (entry.note) row.append(el("div", { class: `note ${/nobody|No connection|Not published|unresponsive/.test(entry.note) ? "warn" : ""}`, text: entry.note }));
+  if (entry.frame != null) {
+    let detail = null;
+    const toggle = () => {
+      if (detail) { detail.remove(); detail = null; line.setAttribute("aria-expanded", "false"); return; }
+      const text = typeof entry.frame === "string" ? entry.frame : pretty(entry.frame);
+      detail = el("div", {}, el("pre", { text }), el("div", { class: "tools" },
+        el("button", { class: "small", type: "button", text: "Copy", onclick: () => navigator.clipboard && navigator.clipboard.writeText(text) }),
+        entry.kind === "event" && entry.frame.payload ? el("button", { class: "small", type: "button", text: "Edit and resend", onclick: () => resendEvent(entry.frame.payload) }) : null));
+      row.append(detail); line.setAttribute("aria-expanded", "true");
+    };
+    line.onclick = toggle; line.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggle(); } };
+  }
+  row.hidden = !matches(row);
+  const log = $("#log");
+  const atTop = log.scrollTop < 8;
+  log.prepend(row);
+  while (log.childElementCount > MAX_ROWS) log.lastElementChild.remove();
+  if (!atTop) log.scrollTop += row.offsetHeight;
+}
+function gist(entry) {
+  const f = entry.frame;
+  if (!f || typeof f !== "object") return "";
+  if (entry.kind === "event") {
+    const p = (f.payload && f.payload.payload) || (entry.dir === "note" ? f : {});
+    const v = p.value;
+    switch (f.payload ? f.payload.payload_type : entry.label) {
+      case "NukeNodeStateEvent": return `${p.node_name} ${p.state}${p.detail ? `: ${p.detail}` : ""}`;
+      case "NukeParameterValueEvent": {
+        const raw = v && v.value && typeof v.value === "object" && !Array.isArray(v.value) ? v.value.path : JSON.stringify(v ? v.value : null);
+        return `${p.node_name}.${p.parameter_name} ${v ? v.value_type : ""} ${raw}`;
+      }
+      case "NukeExecutionStateEvent": return `${p.state}${p.terminal_node ? ` at ${p.terminal_node}` : ""}`;
+      case "NukeExecutionNodesEvent": return p.involved_nodes && p.involved_nodes.length ? `[${p.involved_nodes.join(", ")}]` : "[] top-level flow done";
+      case "NukeHostDisconnectEvent": return `${p.cause} for ${p.client_name}`;
+      default: return "";
+    }
+  }
+  const rid = f.request_id || (f.payload && f.payload.request_id);
+  return rid ? `request_id ${rid}` : "";
+}
+function matches(row) {
+  const q = $("#log-filter").value.trim().toLowerCase();
+  return shownKinds.has(row.dataset.kind) && (!q || row._search.includes(q));
+}
+function applyFilter() { for (const row of $("#log").children) row.hidden = !matches(row); }
+function resendEvent(payload) {
+  const type = hello.notifications.includes(payload.payload_type) ? payload.payload_type : "custom";
+  $("#ev-type").value = type; renderEventPresets();
+  if (type === "custom") $("#ev-custom").value = payload.payload_type;
+  $("#ev-json").value = pretty(payload.payload);
+  $("#t-event").click(); $("#ev-json").focus();
+}
+
+connect();
+</script>
+</body>
+</html>

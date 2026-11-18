@@ -18,3 +18,11 @@ staticfiles/
 # OS
 .DS_Store
 Thumbs.db
+
+# Secrets: a Griptape Cloud API key must never reach GitHub
+.env
+.env.*
+
+# Tool caches (tools/nuke_host_mock)
+.pytest_cache/
+.ruff_cache/
