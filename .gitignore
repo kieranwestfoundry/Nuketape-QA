@@ -26,3 +26,9 @@ Thumbs.db
 # Tool caches (tools/nuke_host_mock)
 .pytest_cache/
 .ruff_cache/
+CleanPlateInpainting.py
+libraries/griptape-nodes-library-qa/patches/modular-diffusion/load_exr_node.py
+input_has_wrong_name_in_nuke.py
+exr_in.py
+exr_in.py
+exr_in.py
