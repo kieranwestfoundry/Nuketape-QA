@@ -1,0 +1,494 @@
+diff --git a/changelog.d/added-load-exr-sequence-node.md b/changelog.d/added-load-exr-sequence-node.md
+new file mode 100644
+index 0000000..706fba8
+--- /dev/null
++++ b/changelog.d/added-load-exr-sequence-node.md
+@@ -0,0 +1,3 @@
++- Added a `Load EXR Sequence` node. It reads an OpenEXR frame, a sequence pattern such as
++  `shot.####.exr`, or the folder holding one sequence, and outputs the R, G, B values unchanged as
++  `FloatMediaArtifact`, so Save EXR Sequence can be tested without decoding a latent.
+diff --git a/docs/index.md b/docs/index.md
+index 0d5b65d..250593c 100644
+--- a/docs/index.md
++++ b/docs/index.md
+@@ -50,6 +50,7 @@ Node groups mirror the categories in [`griptape-nodes-library.json`](../griptape
+ - [Convert Latent to Media](nodes/latent_to_media.md)
+ 
+ ### IO
++- [Load EXR Sequence](nodes/load_exr_sequence.md)
+ - [Save EXR Sequence](nodes/save_exr_sequence.md)
+ - [Save Latent](nodes/save_latent_tensor.md)
+ 
+diff --git a/docs/nodes/load_exr_sequence.md b/docs/nodes/load_exr_sequence.md
+new file mode 100644
+index 0000000..f4b2546
+--- /dev/null
++++ b/docs/nodes/load_exr_sequence.md
+@@ -0,0 +1,40 @@
++# Load EXR Sequence
++
++**Reads an OpenEXR frame or sequence from disk as float RGB media, values unchanged.**
++
++Category: `ModularDiffusion/IO`
++
++## TL;DR
++- Point `exr_path` at a frame, a sequence pattern, or the folder holding one sequence.
++- Outputs `media` as `FloatMediaArtifact`, the same type Decode HDR Media produces, so it connects straight into Save EXR Sequence.
++- Reads the base `R`, `G`, `B` channels and keeps their stored precision (half → float16, float → float32).
++
++## Typical workflow position
++```text
++[Load EXR Sequence] → Save EXR Sequence
++```
++
++## Inputs
++
++| Name | Type | Required | Notes |
++| --- | --- | --- | --- |
++| `exr_path` | `str` | Yes | Any frame of a sequence (`shot.1001.exr` loads the whole sequence), a pattern (`shot.####.exr`, `shot.%04d.exr`, `shot.@@@@.exr`, `shot.1001-1050#.exr`), an unnumbered `.exr`, or a folder holding exactly one EXR sequence. Relative paths resolve against the workspace; project macros such as `{outputs}` are expanded. |
++
++## Outputs
++
++| Name | Type | Notes |
++| --- | --- | --- |
++| `media` | `FloatMediaArtifact` | `(H, W, 3)` for one frame, `(F, H, W, 3)` for a sequence, in frame-number order. |
++
++## Tips & pitfalls
++
++- **Only the base RGB layer is read.** Alpha and other layers (`depth.Z`, AOVs) are ignored; a file with no `R`, `G`, `B` channels fails and lists the channels it has.
++- **Data window is placed in the display window.** Pixels outside a cropped data window (bounding box) come back as zero, matching what a compositor shows.
++- **Every frame must share one resolution.** A frame of a different size fails the run and is named.
++- **Gaps are skipped.** Missing frame numbers are logged as a warning and the frames on disk are loaded.
++- **A folder with several sequences fails.** The error lists each sequence; point `exr_path` at one of them.
++- **Keep the loader and saver in the same execution.** `FloatMediaArtifact` is in-process-only and is not serialized into saved workflow data.
++
++## See also
++
++- [Save EXR Sequence](save_exr_sequence.md) · [Decode HDR Media](decode_hdr_latents.md)
+diff --git a/griptape-nodes-library.json b/griptape-nodes-library.json
+index a9d25e6..836819b 100644
+--- a/griptape-nodes-library.json
++++ b/griptape-nodes-library.json
+@@ -911,6 +911,22 @@
+         ]
+       }
+     },
++    {
++      "class_name": "LoadExrNode",
++      "file_path": "./modular_diffusion_nodes_library/nodes/load_exr_node.py",
++      "metadata": {
++        "category": "ModularDiffusion/IO",
++        "description": "Read an OpenEXR frame, sequence, or sequence folder as FloatMediaArtifact RGB, values unchanged.",
++        "display_name": "Load EXR Sequence",
++        "group": "diffusion",
++        "declarations": [
++          {
++            "type": "lifecycle_stage",
++            "stage": "LABS"
++          }
++        ]
++      }
++    },
+     {
+       "class_name": "VaeEncodeNode",
+       "file_path": "./modular_diffusion_nodes_library/nodes/vae_encoder.py",
+diff --git a/modular_diffusion_nodes_library/nodes/load_exr_node.py b/modular_diffusion_nodes_library/nodes/load_exr_node.py
+new file mode 100644
+index 0000000..efa26b6
+--- /dev/null
++++ b/modular_diffusion_nodes_library/nodes/load_exr_node.py
+@@ -0,0 +1,215 @@
++from __future__ import annotations
++
++import logging
++from pathlib import Path
++from typing import TYPE_CHECKING
++
++from fileseq import exceptions as fileseq_exceptions
++from fileseq import filesequence as fileseq_filesequence
++from griptape_nodes.exe_types.core_types import Parameter, ParameterMode
++from griptape_nodes.exe_types.node_types import AsyncResult, DataNode
++from griptape_nodes.traits.file_system_picker import FileSystemPicker
++from griptape_nodes.utils import resolve_workspace_path
++
++from modular_diffusion_nodes_library.artifact_utils.float_media_artifact import FloatMediaArtifact
++from modular_diffusion_nodes_library.utils.config_utils import get_workspace_path
++from modular_diffusion_nodes_library.utils.path_macros import expand_path_macros
++
++if TYPE_CHECKING:
++    import numpy as np
++
++logger = logging.getLogger("modular_diffusers_nodes_library")
++
++EXR_EXTENSION = ".exr"
++RGB_CHANNELS = ("R", "G", "B")
++
++
++def _is_exr_sequence(seq: fileseq_filesequence.FileSequence) -> bool:
++    return seq.extension().lower() == EXR_EXTENSION
++
++
++def _describe_sequence(seq: fileseq_filesequence.FileSequence) -> str:
++    if seq.frameSet() is None:
++        return f"{seq.basename()}{seq.extension()}"
++    return f"{seq.basename()}{'#' * seq.zfill()}{seq.extension()} (frames {seq.frameRange()})"
++
++
++def resolve_exr_frame_paths(path: Path) -> list[Path]:
++    """Return the ordered frame files for an OpenEXR frame, sequence pattern, or folder.
++
++    Accepts a folder holding exactly one EXR sequence, any frame of a sequence (the whole
++    sequence is loaded, as Nuke's Read does), a pattern such as `shot.####.exr`,
++    `shot.%04d.exr`, `shot.@@@@.exr` or `shot.1001-1050#.exr`, or a single unnumbered `.exr`.
++    """
++    if path.is_dir():
++        sequences = sorted(
++            (seq for seq in fileseq_filesequence.FileSequence.findSequencesOnDisk(str(path)) if _is_exr_sequence(seq)),
++            key=str,
++        )
++        if not sequences:
++            msg = f"Attempted to load an OpenEXR sequence from folder '{path}'. Failed because it holds no .exr files."
++            raise ValueError(msg)
++        if len(sequences) > 1:
++            found = ", ".join(_describe_sequence(seq) for seq in sequences)
++            msg = (
++                f"Attempted to load an OpenEXR sequence from folder '{path}'. Failed because it holds "
++                f"{len(sequences)} sequences: {found}. Point exr_path at one frame or pattern instead."
++            )
++            raise ValueError(msg)
++        sequence = sequences[0]
++    else:
++        try:
++            sequence = fileseq_filesequence.FileSequence.findSequenceOnDisk(str(path))
++        except fileseq_exceptions.FileSeqException as err:
++            msg = (
++                f"Attempted to load an OpenEXR sequence from '{path}'. Failed because no matching files exist ({err})."
++            )
++            raise ValueError(msg) from err
++        if not _is_exr_sequence(sequence):
++            msg = f"Attempted to load an OpenEXR sequence from '{path}'. Failed because it is not an .exr file or pattern."
++            raise ValueError(msg)
++
++    frame_set = sequence.frameSet()
++    if frame_set is not None:
++        missing = frame_set.invertedFrameRange()
++        if missing:
++            logger.warning(
++                "OpenEXR sequence '%s' is missing frame(s) %s; loading the frames on disk.", sequence, missing
++            )
++    return [Path(frame_path) for frame_path in sequence]
++
++
++def read_exr_rgb(path: Path) -> np.ndarray:
++    """Read the base R, G, B channels of one OpenEXR file as an `(H, W, 3)` array.
++
++    Pixel values and the stored float precision (half or float) are kept. Pixels outside the data
++    window but inside the display window are zero, which is what a compositor shows there.
++    """
++    import numpy as np
++    import OpenEXR  # type: ignore[reportMissingImports]
++
++    with OpenEXR.File(str(path), separate_channels=True) as exr:
++        header = exr.header()
++        channels = exr.channels()
++        missing = [name for name in RGB_CHANNELS if name not in channels]
++        if missing:
++            msg = (
++                f"Attempted to read RGB from '{path}'. Failed because channel(s) {missing} are absent; "
++                f"found {sorted(channels)}. Only the base R, G, B channels are read."
++            )
++            raise ValueError(msg)
++        planes = [channels[name].pixels for name in RGB_CHANNELS]
++        if any(plane.dtype.kind != "f" for plane in planes):
++            msg = (
++                f"Attempted to read RGB from '{path}'. Failed because R, G, B must be HALF or FLOAT, "
++                f"got {[str(plane.dtype) for plane in planes]}."
++            )
++            raise ValueError(msg)
++        plane_dtypes = {plane.dtype for plane in planes}
++        dtype = planes[0].dtype if len(plane_dtypes) == 1 else np.dtype(np.float32)
++        data = np.stack([plane.astype(dtype, copy=False) for plane in planes], axis=-1)
++        # The header dict is emptied when the file closes, so read the windows while it is open.
++        (data_x0, data_y0), (data_x1, data_y1) = (tuple(int(v) for v in corner) for corner in header["dataWindow"])
++        (disp_x0, disp_y0), (disp_x1, disp_y1) = (tuple(int(v) for v in corner) for corner in header["displayWindow"])
++
++    if (data_x0, data_y0, data_x1, data_y1) == (disp_x0, disp_y0, disp_x1, disp_y1):
++        return data
++
++    frame = np.zeros((disp_y1 - disp_y0 + 1, disp_x1 - disp_x0 + 1, 3), dtype=data.dtype)
++    x0, y0 = max(data_x0, disp_x0), max(data_y0, disp_y0)
++    x1, y1 = min(data_x1, disp_x1), min(data_y1, disp_y1)
++    if x0 <= x1 and y0 <= y1:
++        frame[y0 - disp_y0 : y1 - disp_y0 + 1, x0 - disp_x0 : x1 - disp_x0 + 1] = data[
++            y0 - data_y0 : y1 - data_y0 + 1, x0 - data_x0 : x1 - data_x0 + 1
++        ]
++    return frame
++
++
++def load_exr_media(frame_paths: list[Path], *, source: str) -> FloatMediaArtifact:
++    """Read frames into a FloatMediaArtifact: `(H, W, 3)` for one frame, `(F, H, W, 3)` otherwise."""
++    import numpy as np
++
++    frames = [read_exr_rgb(frame_path) for frame_path in frame_paths]
++    expected_shape = frames[0].shape
++    for frame_path, frame in zip(frame_paths, frames, strict=True):
++        if frame.shape != expected_shape:
++            msg = (
++                f"Attempted to load OpenEXR sequence '{source}'. Failed because '{frame_path.name}' is "
++                f"{frame.shape[1]}x{frame.shape[0]} but the first frame is {expected_shape[1]}x{expected_shape[0]}."
++            )
++            raise ValueError(msg)
++
++    frame_dtypes = {frame.dtype for frame in frames}
++    dtype = frames[0].dtype if len(frame_dtypes) == 1 else np.dtype(np.float32)
++    array = frames[0].astype(dtype, copy=False) if len(frames) == 1 else np.stack(frames).astype(dtype, copy=False)
++    meta = {"source": source, "first_file": str(frame_paths[0]), "last_file": str(frame_paths[-1])}
++    return FloatMediaArtifact(array, meta=meta)
++
++
++class LoadExrNode(DataNode):
++    """Load an OpenEXR frame or sequence from disk as FloatMediaArtifact, for testing Save EXR Sequence."""
++
++    def __init__(self, **kwargs) -> None:
++        super().__init__(**kwargs)
++        self.add_parameter(
++            Parameter(
++                name="exr_path",
++                type="str",
++                input_types=["str"],
++                default_value="",
++                tooltip=(
++                    "An OpenEXR frame, a sequence pattern (shot.####.exr, shot.%04d.exr), "
++                    "or the folder containing the sequence."
++                ),
++                allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
++                traits={
++                    FileSystemPicker(
++                        allow_files=True,
++                        allow_directories=True,
++                        allow_sequences=True,
++                        file_types=[EXR_EXTENSION],
++                    )
++                },
++                ui_options={"display_name": "EXR Path", "placeholder_text": "e.g. /renders/shot_v001/shot.####.exr"},
++            )
++        )
++        self.add_parameter(
++            Parameter(
++                name="media",
++                type="FloatMediaArtifact",
++                output_type="FloatMediaArtifact",
++                allowed_modes={ParameterMode.OUTPUT},
++                tooltip="Float RGB values read unchanged from the OpenEXR frames.",
++                serializable=False,
++                hide_property=True,
++            )
++        )
++
++    def _resolve_exr_path(self) -> Path:
++        raw_value = self.get_parameter_value("exr_path")
++        value = raw_value.strip().strip("'\"") if isinstance(raw_value, str) else ""
++        path = Path(expand_path_macros(value)).expanduser()
++        if path.is_absolute():
++            return path
++        return resolve_workspace_path(path, get_workspace_path())
++
++    def validate_before_node_run(self) -> list[Exception] | None:
++        raw_value = self.get_parameter_value("exr_path")
++        if not isinstance(raw_value, str) or not raw_value.strip():
++            return [ValueError(f"Parameter \"exr_path\" on node '{self.name}' must be a non-empty path.")]
++        try:
++            resolve_exr_frame_paths(self._resolve_exr_path())
++        except ValueError as err:
++            return [ValueError(f"{self.name}: {err}")]
++        return None
++
++    def process(self) -> AsyncResult:
++        exr_path = self._resolve_exr_path()
++        frame_paths = resolve_exr_frame_paths(exr_path)
++
++        def load() -> None:
++            media = load_exr_media(frame_paths, source=str(exr_path))
++            self.parameter_output_values["media"] = media
++            logger.info("[%s] loaded %d OpenEXR frame(s) from '%s' as %s", self.name, len(frame_paths), exr_path, media)
++
++        yield load
+diff --git a/tests/test_load_exr_node.py b/tests/test_load_exr_node.py
+new file mode 100644
+index 0000000..662f51d
+--- /dev/null
++++ b/tests/test_load_exr_node.py
+@@ -0,0 +1,173 @@
++from pathlib import Path
++
++import pytest
++
++from modular_diffusion_nodes_library.nodes.load_exr_node import resolve_exr_frame_paths
++
++
++def _touch_frames(folder: Path, stem: str, frames: list[int], suffix: str = ".exr") -> list[Path]:
++    paths = [folder / f"{stem}.{frame:04d}{suffix}" for frame in frames]
++    for path in paths:
++        path.touch()
++    return paths
++
++
++def test_resolve_folder_with_one_sequence(tmp_path: Path) -> None:
++    expected = _touch_frames(tmp_path, "shot", [1001, 1002, 1003])
++    (tmp_path / "._shot.1001.exr").touch()
++    (tmp_path / "notes.txt").touch()
++
++    assert resolve_exr_frame_paths(tmp_path) == expected
++
++
++@pytest.mark.parametrize("pattern", ["shot.####.exr", "shot.%04d.exr", "shot.@@@@.exr", "shot.1001-1003#.exr"])
++def test_resolve_pattern(tmp_path: Path, pattern: str) -> None:
++    expected = _touch_frames(tmp_path, "shot", [1001, 1002, 1003])
++
++    assert resolve_exr_frame_paths(tmp_path / pattern) == expected
++
++
++def test_resolve_single_frame_expands_to_its_sequence(tmp_path: Path) -> None:
++    expected = _touch_frames(tmp_path, "shot", [1, 2, 3])
++
++    assert resolve_exr_frame_paths(tmp_path / "shot.0002.exr") == expected
++
++
++def test_resolve_keeps_frames_on_disk_when_sequence_has_gaps(tmp_path: Path) -> None:
++    expected = _touch_frames(tmp_path, "shot", [1, 2, 4])
++
++    assert resolve_exr_frame_paths(tmp_path / "shot.####.exr") == expected
++
++
++def test_resolve_unnumbered_file(tmp_path: Path) -> None:
++    still = tmp_path / "still.exr"
++    still.touch()
++
++    assert resolve_exr_frame_paths(still) == [still]
++
++
++def test_resolve_folder_with_two_sequences_names_both(tmp_path: Path) -> None:
++    _touch_frames(tmp_path, "beauty", [1, 2])
++    _touch_frames(tmp_path, "depth", [1, 2])
++
++    with pytest.raises(ValueError, match=r"2 sequences: beauty\.####\.exr \(frames 0001-0002\), depth\.####\.exr"):
++        resolve_exr_frame_paths(tmp_path)
++
++
++def test_resolve_folder_without_exr_fails(tmp_path: Path) -> None:
++    (tmp_path / "notes.txt").touch()
++
++    with pytest.raises(ValueError, match="holds no .exr files"):
++        resolve_exr_frame_paths(tmp_path)
++
++
++def test_resolve_missing_path_fails(tmp_path: Path) -> None:
++    with pytest.raises(ValueError, match="no matching files exist"):
++        resolve_exr_frame_paths(tmp_path / "missing.####.exr")
++
++
++def test_resolve_non_exr_file_fails(tmp_path: Path) -> None:
++    (tmp_path / "plate.0001.png").touch()
++
++    with pytest.raises(ValueError, match="not an .exr file"):
++        resolve_exr_frame_paths(tmp_path / "plate.0001.png")
++
++
++# --- Execution environment: real pixels through OpenEXR -------------------------------------------
++
++
++@pytest.fixture
++def np():
++    pytest.importorskip("OpenEXR", reason="Reads real EXR files; run in the execution environment.")
++    return pytest.importorskip("numpy", reason="Builds real NumPy frames; run in the execution environment.")
++
++
++def _write_frames(folder: Path, frames, *, half: bool) -> list[Path]:
++    from modular_diffusion_nodes_library.utils.hdr_video_utils import encode_float_rgb_exr_frame
++
++    paths = []
++    for index, frame in enumerate(frames, start=1):
++        path = folder / f"shot.{index:04d}.exr"
++        path.write_bytes(encode_float_rgb_exr_frame(frame, save_as_half_float=half))
++        paths.append(path)
++    return paths
++
++
++@pytest.mark.parametrize(("half", "dtype_name"), [(True, "float16"), (False, "float32")])
++def test_round_trip_matches_save_exr_values(np, tmp_path: Path, half: bool, dtype_name: str) -> None:
++    from modular_diffusion_nodes_library.nodes.load_exr_node import load_exr_media
++    from modular_diffusion_nodes_library.nodes.save_exr_node import prepare_exr_frames
++
++    rng = np.random.default_rng(0)
++    source = (rng.standard_normal((3, 4, 5, 3)) * 8.0).astype(np.dtype(dtype_name))
++    source[0, 0, 0] = [-0.25, 0.0, 6.5e4 if half else 1.0e6]
++    _write_frames(tmp_path, source, half=half)
++
++    media = load_exr_media(resolve_exr_frame_paths(tmp_path), source=str(tmp_path))
++
++    assert media.shape == (3, 4, 5, 3)
++    assert media.dtype == np.dtype(dtype_name)
++    np.testing.assert_array_equal(prepare_exr_frames(media), source)
++
++
++def test_single_frame_loads_as_image(np, tmp_path: Path) -> None:
++    from modular_diffusion_nodes_library.nodes.load_exr_node import load_exr_media
++
++    _write_frames(tmp_path, np.ones((1, 4, 5, 3), dtype=np.float32), half=False)
++
++    media = load_exr_media(resolve_exr_frame_paths(tmp_path / "shot.0001.exr"), source="x")
++
++    assert media.shape == (4, 5, 3)
++    assert media.num_frames == 1
++
++
++def test_data_window_is_placed_in_display_window(np, tmp_path: Path) -> None:
++    import OpenEXR
++
++    from modular_diffusion_nodes_library.nodes.load_exr_node import read_exr_rgb
++
++    rgb = np.arange(2 * 4 * 3, dtype=np.float32).reshape(2, 4, 3) + 1.0
++    header = {
++        "compression": OpenEXR.ZIP_COMPRESSION,
++        "type": OpenEXR.scanlineimage,
++        "dataWindow": (np.array([1, 1], dtype=np.int32), np.array([4, 2], dtype=np.int32)),
++        "displayWindow": (np.array([0, 0], dtype=np.int32), np.array([5, 3], dtype=np.int32)),
++    }
++    channels = {name: np.ascontiguousarray(rgb[..., i]) for i, name in enumerate("RGB")}
++    channels["A"] = np.ones((2, 4), dtype=np.float32)
++    path = tmp_path / "bbox.exr"
++    with OpenEXR.File(header, channels) as exr:
++        exr.write(str(path))
++
++    frame = read_exr_rgb(path)
++
++    assert frame.shape == (4, 6, 3)
++    np.testing.assert_array_equal(frame[1:3, 1:5], rgb)
++    assert not frame[0].any()
++    assert not frame[3].any()
++    assert not frame[:, 0].any()
++    assert not frame[:, 5].any()
++
++
++def test_missing_rgb_channels_lists_what_was_found(np, tmp_path: Path) -> None:
++    import OpenEXR
++
++    from modular_diffusion_nodes_library.nodes.load_exr_node import read_exr_rgb
++
++    path = tmp_path / "depth.exr"
++    with OpenEXR.File({"compression": OpenEXR.ZIP_COMPRESSION}, {"Z": np.zeros((2, 2), dtype=np.float32)}) as exr:
++        exr.write(str(path))
++
++    with pytest.raises(ValueError, match=r"\['R', 'G', 'B'\] are absent; found \['Z'\]"):
++        read_exr_rgb(path)
++
++
++def test_mismatched_frame_sizes_fail(np, tmp_path: Path) -> None:
++    from modular_diffusion_nodes_library.nodes.load_exr_node import load_exr_media
++    from modular_diffusion_nodes_library.utils.hdr_video_utils import encode_float_rgb_exr_frame
++
++    (tmp_path / "shot.0001.exr").write_bytes(encode_float_rgb_exr_frame(np.zeros((4, 5, 3), dtype=np.float32)))
++    (tmp_path / "shot.0002.exr").write_bytes(encode_float_rgb_exr_frame(np.zeros((4, 6, 3), dtype=np.float32)))
++
++    with pytest.raises(ValueError, match=r"'shot.0002.exr' is 6x4 but the first frame is 5x4"):
++        load_exr_media(resolve_exr_frame_paths(tmp_path), source="x")
